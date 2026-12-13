@@ -1234,7 +1234,7 @@ function applyLang(lang) {
 // total double-counts the D1 keys that are also in Firebase
 // /userkeys (that double count is what made the heading jump
 // between loads). seedTotal is the codes file's own total
-// (103,462), so the 400-code head file still gives the right
+// (107,710), so the 400-code head file still gives the right
 // total on first paint.
 function heroTotal() {
   const base = Math.max(Number(state.codes.seedTotal) || 0, state.codes.all.length || 0);
@@ -1728,7 +1728,7 @@ function applyCodes(data, delta) {
   state.codes.byId = byId;
   // The seed's own total (from the codes file), so the heading
   // total is right even while only the 400-code head file is
-  // loaded: head has total 103462, full has maxRid 103461.
+  // loaded: head has total 107710, full has maxRid 103461.
   state.codes.seedTotal = Number(data.total) || (Number(data.maxRid) + 1) || data.codes.length || 0;
   // The max rid is the largest in the final list (a preserved
   // visitor key has a rid above the static file's maxRid).
