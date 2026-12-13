@@ -946,7 +946,17 @@ function bindTools() {
     const res = $('tool-check-result');
     if (!found.length) { res.textContent = t('err').invalid_code; res.classList.remove('hidden'); return; }
     if (!state.codes.loaded) { res.textContent = t('toolCheckNotLoaded'); res.classList.remove('hidden'); return; }
-    const pool = new Set(state.codes.all.map((c) => c.code.toUpperCase()));
+    // Only the real shared list: the seed codes and the server
+    // delta. Never a code this visitor just added in this browser
+    // (their own key, saved locally by saveUserKey) — that would
+    // report an invented code as "on the list".
+    const pool = new Set();
+    for (const c of state.codes.all) {
+      if (!c || !c.code) continue;
+      if (c.device_id === 'user-key') continue;
+      if (String(c.id || '').startsWith('nk-user-')) continue;
+      pool.add(String(c.code).toUpperCase());
+    }
     res.innerHTML = found.map((c) => {
       const on = pool.has(c.toUpperCase());
       return `<div class="check-row ${on ? 'on' : ''}"><code>${esc(c)}</code> <span>${esc(on ? t('toolCheckOn') : t('toolCheckOff'))}</span></div>`;
@@ -1092,7 +1102,7 @@ const state = {
   // is the static list plus the delta (codes shared after the seed).
   // When the static file cannot load, the frontend falls back to the
   // server queue/list endpoints.
-  codes: { loaded: false, from: null, all: [], byId: new Map(), usedIds: new Set(), badIds: new Set(), maxRid: -1 },
+  codes: { loaded: false, from: null, all: [], byId: new Map(), usedIds: new Set(), badIds: new Set(), maxRid: -1, seedTotal: 0 },
   // Extra unique codes entered by visitors (their own keys), counted
   // from Firebase /userkeys. Only added to the shown total while the
   // site is in local/offline mode (the Function is down): when the
@@ -1218,14 +1228,17 @@ function applyLang(lang) {
 }
 
 // ---------- Rendering ----------
-// The live code total: the largest count we actually have (the
-// static list, the session stats, or the loaded list — these can
-// disagree when one file is cached from an older release, so the
-// largest wins), plus visitor-entered keys from Firebase while the
-// site is in local/offline mode.
+// The live code total — ONE source only: the static seed count
+// plus visitor-entered keys from Firebase. Never the backend or
+// session total: the Function (405) makes those stale, and the D1
+// total double-counts the D1 keys that are also in Firebase
+// /userkeys (that double count is what made the heading jump
+// between loads). seedTotal is the codes file's own total
+// (103,462), so the 400-code head file still gives the right
+// total on first paint.
 function heroTotal() {
-  const base = Math.max(Number(state.stats.codes) || 0, Number(state.me.total) || 0, state.codes.all.length || 0);
-  return base + (state.offlineMode ? (Number(state.userKeysExtra) || 0) : 0);
+  const base = Math.max(Number(state.codes.seedTotal) || 0, state.codes.all.length || 0);
+  return base + (Number(state.userKeysExtra) || 0);
 }
 
 function renderAll() {
@@ -1286,13 +1299,16 @@ function renderMetrics() {
   $('m-visitors-total').textContent = fmt(s.visitors_total || 0);
   $('m-visitors-online').textContent = t('activeNow')(fmt(s.visitors_online || 0));
 
-  // CODE COPY TIMES is personal: big = this user's total copied codes,
-  // small = how many this user copied today. Never any global total.
+  // CODE COPY TIMES: big = this user's total copied codes (your
+  // own progress, kept personal so it survives a reload), small =
+  // copies today by EVERYONE, from Firebase (the same source as
+  // Total Copies), so it rises in step with it.
   $('m-copies-total').textContent = fmt(state.me.copied || 0);
-  $('m-copies-today').textContent = t('copiedToday')(fmt(state.me.copied_today || 0));
+  $('m-copies-today').textContent = t('copiedToday')(fmt(s.used_today || 0));
 
-  // CODE COPY TIMES is now personal: how many codes THIS user copied
-  // today. The global total is kept separately, in the subtitle.
+  // NEWLY ADDED CODES is global, from Firebase /userkeys (the same
+  // source as the heading total): big = all user-added codes,
+  // small = added today, with the latest code.
   $('m-added-total').textContent = fmt(s.user_added || 0);
   const latestCode = s.latest_code?.code || null;
   $('m-added-sub').textContent = t('addedSub')(fmt(s.added_today || 0), latestCode);
@@ -1520,10 +1536,13 @@ function saveUserKey(key) {
 }
 // Count visitor-entered keys in Firebase /userkeys that are not
 // already in this browser's code list, and add them to the shown
-// total (offline mode only — when the backend works, its D1 total
-// already includes them). Runs at boot and with the 60s refresh.
+// total. Firebase is the single source for user-added codes now
+// (the Function/D1 cannot answer), so this runs in every mode, not
+// only offline mode. It also sets the "Newly Added Codes" numbers
+// from the same data: user_added (all user-added codes), added
+// today (keys whose timestamp is today, UTC), and latest_code
+// (the newest added code, never this visitor's own key).
 async function loadFirebaseUserKeys() {
-  if (!state.offlineMode) { state.userKeysExtra = 0; return; }
   try {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 5000);
@@ -1533,6 +1552,12 @@ async function loadFirebaseUserKeys() {
     const data = await res.json().catch(() => null);
     if (!data || typeof data !== 'object') return;
     let extra = 0;
+    let addedToday = 0;
+    let latest = null;
+    let latestT = 0;
+    const now = new Date();
+    const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const ownKey = String(state.key || '').toUpperCase();
     // Fast membership check: build one Set of the list's codes
     // (uppercase) first, then test each key against it in O(1).
     // Scanning the whole 103k list for every key (.some with
@@ -1542,10 +1567,22 @@ async function loadFirebaseUserKeys() {
     for (const c of state.codes.all) { if (c.code) codeSet.add(String(c.code).toUpperCase()); }
     for (const k of Object.keys(data)) {
       if (!state.codes.byId.has('nk-user-' + String(k).slice(3).toLowerCase()) && !state.codes.byId.has(String(k))) {
-        if (!codeSet.has(String(k).toUpperCase())) extra += 1;
+        if (!codeSet.has(String(k).toUpperCase())) {
+          extra += 1;
+          const ts = Number(data[k]) || 0;
+          if (ts >= dayStart) addedToday += 1;
+          if (ts > latestT && String(k).toUpperCase() !== ownKey) { latestT = ts; latest = k; }
+        }
       }
     }
-    if (extra !== state.userKeysExtra) { state.userKeysExtra = extra; renderAll(); }
+    let changed = false;
+    if (extra !== state.userKeysExtra) { state.userKeysExtra = extra; changed = true; }
+    if (!state.stats) state.stats = {};
+    if (state.stats.user_added !== extra) { state.stats.user_added = extra; changed = true; }
+    if (state.stats.added_today !== addedToday) { state.stats.added_today = addedToday; changed = true; }
+    const latestCode = latest ? { code: latest } : null;
+    if ((state.stats.latest_code?.code || null) !== (latestCode?.code || null)) { state.stats.latest_code = latestCode; changed = true; }
+    if (changed) renderAll();
   } catch {}
 }
 // Atomically bump one Firebase counter by 1 (server-side increment,
@@ -1561,6 +1598,51 @@ function bumpFirebaseCounter(name) {
       signal: ctl.signal,
       keepalive: true,
     }).catch(() => {}).finally(() => clearTimeout(timer));
+  } catch {}
+}
+// "Copied today" (global): a daily counter under /counters, so it
+// needs no Firebase rules change (/counters already allows reads
+// and writes): /counters/daily/<YYYY-MM-DD>/copies. Bumped once
+// per copy alongside the all-time /counters/copies, so it comes
+// from the same source as Total Copies and agrees with it.
+function todayKey() {
+  const d = new Date();
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function bumpFirebaseDailyCounter(name) {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    fetch(FIREBASE_COUNTERS_URL + '/daily/' + todayKey() + '/' + name + '.json', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ '.sv': { increment: 1 } }),
+      signal: ctl.signal,
+      keepalive: true,
+    }).catch(() => {}).finally(() => clearTimeout(timer));
+  } catch {}
+}
+async function loadFirebaseDaily() {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    const res = await fetch(FIREBASE_COUNTERS_URL + '/daily/' + todayKey() + '/copies.json', { signal: ctl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return;
+    const n = await res.json().catch(() => null);
+    if (typeof n !== 'number') return;
+    if (!state.stats) state.stats = {};
+    // The local optimistic increment is only valid for today; at
+    // midnight the counter resets, so never carry yesterday's
+    // local value into the new day.
+    const today = todayKey();
+    const local = (state.stats.used_today_day === today) ? (Number(state.stats.used_today) || 0) : 0;
+    const next = Math.max(local, n);
+    if (state.stats.used_today !== next || state.stats.used_today_day !== today) {
+      state.stats.used_today = next;
+      state.stats.used_today_day = today;
+      renderMetrics();
+    }
   } catch {}
 }
 async function fetchWithTimeout(url, ms, init = {}) {
@@ -1587,7 +1669,7 @@ async function tryCodesFile(host, file, ms) {
     // have seen it). The key is relative so it works at a root and
     // under a subpath alike.
     if (host === '.' && 'caches' in window) {
-      caches.open('nk-v44').then((c) => c.put(file, clone)).catch(() => {});
+      caches.open('nk-v45').then((c) => c.put(file, clone)).catch(() => {});
     }
     return data;
   } catch { return null; }
@@ -1644,6 +1726,10 @@ function applyCodes(data, delta) {
   all.sort((a, b) => a.rid - b.rid);
   state.codes.all = all;
   state.codes.byId = byId;
+  // The seed's own total (from the codes file), so the heading
+  // total is right even while only the 400-code head file is
+  // loaded: head has total 103462, full has maxRid 103461.
+  state.codes.seedTotal = Number(data.total) || (Number(data.maxRid) + 1) || data.codes.length || 0;
   // The max rid is the largest in the final list (a preserved
   // visitor key has a rid above the static file's maxRid).
   state.codes.maxRid = all.reduce((m, c) => Math.max(m, Number(c.rid) || 0), typeof data.maxRid === 'number' ? data.maxRid : -1);
@@ -1663,9 +1749,17 @@ async function loadStats() {
     // out). Never let a stale backend answer lower the totals.
     const fbV = state.stats ? Number(state.stats.visitors_total) || 0 : 0;
     const fbC = state.stats ? Number(state.stats.used_total) || 0 : 0;
+    const fbAdded = state.stats ? Number(state.stats.added_today) || 0 : 0;
+    const fbUserAdded = state.stats ? Number(state.stats.user_added) || 0 : 0;
+    const fbUsedToday = state.stats ? Number(state.stats.used_today) || 0 : 0;
+    const fbLatest = state.stats ? state.stats.latest_code : null;
     state.stats = d.stats;
     if (fbV) state.stats.visitors_total = Math.max(Number(state.stats.visitors_total) || 0, fbV);
     if (fbC) state.stats.used_total = Math.max(Number(state.stats.used_total) || 0, fbC);
+    if (fbAdded) state.stats.added_today = Math.max(Number(state.stats.added_today) || 0, fbAdded);
+    if (fbUserAdded) state.stats.user_added = Math.max(Number(state.stats.user_added) || 0, fbUserAdded);
+    if (fbUsedToday) state.stats.used_today = Math.max(Number(state.stats.used_today) || 0, fbUsedToday);
+    if (fbLatest) state.stats.latest_code = fbLatest;
     renderAll();
   }
 }
@@ -1764,6 +1858,7 @@ function ensurePresenceLoop() {
   loadFirebaseOnline();
   loadFirebaseCounters();
   loadFirebaseUserKeys();
+  loadFirebaseDaily();
   // Count this browser as a new visitor exactly once: the first time
   // it ever loads the site (localStorage flag). A reload or a return
   // visit does not count again. This is what makes the Real Visitors
@@ -1780,6 +1875,7 @@ function ensurePresenceLoop() {
     loadFirebaseOnline();
     loadFirebaseCounters();
     loadFirebaseUserKeys();
+    loadFirebaseDaily();
     if (state.key) loadStats();
   }, 60000);
 }
@@ -1990,11 +2086,14 @@ async function recordCopy(c, toastMsg) {
   state.me.copied_today = (state.me.copied_today || 0) + 1;
   state.me.remaining = Math.max(0, state.me.remaining - 1);
   state.stats.used_today = (state.stats.used_today || 0) + 1;
+  state.stats.used_today_day = todayKey();
   state.stats.used_total = (state.stats.used_total || 0) + 1;
   // Count this copy in the realtime total (Firebase), so Total Copies
   // grows in real time even while the Function is down. Atomic
-  // increment — concurrent copies cannot lose a count.
+  // increment — concurrent copies cannot lose a count. The daily
+  // counter keeps "copied today" in step with it.
   bumpFirebaseCounter('copies');
+  bumpFirebaseDailyCounter('copies');
   markLocal([c.id]);
   renderAll();
 
