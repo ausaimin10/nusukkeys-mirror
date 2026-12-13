@@ -1669,7 +1669,7 @@ async function tryCodesFile(host, file, ms) {
     // have seen it). The key is relative so it works at a root and
     // under a subpath alike.
     if (host === '.' && 'caches' in window) {
-      caches.open('nk-v45').then((c) => c.put(file, clone)).catch(() => {});
+      caches.open('nk-v48').then((c) => c.put(file, clone)).catch(() => {});
     }
     return data;
   } catch { return null; }
@@ -1728,7 +1728,7 @@ function applyCodes(data, delta) {
   state.codes.byId = byId;
   // The seed's own total (from the codes file), so the heading
   // total is right even while only the 400-code head file is
-  // loaded: head has total 107710, full has maxRid 103461.
+  // loaded: head has total 107710, full has maxRid 107709.
   state.codes.seedTotal = Number(data.total) || (Number(data.maxRid) + 1) || data.codes.length || 0;
   // The max rid is the largest in the final list (a preserved
   // visitor key has a rid above the static file's maxRid).
