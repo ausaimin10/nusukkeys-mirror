@@ -381,9 +381,9 @@ body {
 }
 .metric-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .metric-head { font-size: 0.65rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: rgba(244, 239, 227, 0.85); line-height: 1.3; }
-.metric-val { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
+.metric-val { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: var(--sp-2); min-width: 0; }
 .metric-val strong { font-family: var(--mono); font-size: 1.05rem; font-weight: 800; color: var(--gold); line-height: 1.1; }
-.metric-val small { font-size: 0.7rem; font-weight: 600; color: rgba(244, 239, 227, 0.9); line-height: 1.25; white-space: nowrap; }
+.metric-val small { font-size: 0.7rem; font-weight: 600; color: rgba(244, 239, 227, 0.9); line-height: 1.25; min-width: 0; }
 /* Language typography */
 html[lang='bn'] body, html[lang='bn'] button, html[lang='bn'] input { font-family: 'Hind Siliguri', 'Noto Sans Bengali', 'Plus Jakarta Sans', sans-serif; }
 html[lang='ar'] body, html[lang='ar'] button, html[lang='ar'] input { font-family: 'Noto Naskh Arabic', 'Amiri', serif; line-height: 1.7; }
